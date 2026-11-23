@@ -2,6 +2,7 @@ const fs = require('fs');
 const path = require('path');
 const { pool } = require('../db/pool');
 const { successResponse, errorResponse } = require('../utils/response');
+const { getEmployeePin, parsePinInput, saveEmployeePin } = require('../utils/employeePin');
 const { EMPLOYEE_AVATAR_PUBLIC_PATH, EMPLOYEE_DOC_PUBLIC_PATH } = require('../middleware/upload');
 
 /* ── Allowed text fields (whitelist, protects against mass-assignment) ── */
@@ -76,7 +77,11 @@ const getProfileDetail = async (req, res, next) => {
       docs[`${key}_url`] = buildUrl(req, row[cols.path], row[cols.name]);
     }
 
-    return successResponse(res, 'Data profil berhasil diambil', { ...row, ...docs });
+    // PIN karyawan (mst_employee_pin) — hanya untuk pemilik akun
+    let pin = null;
+    try { pin = await getEmployeePin(employeeId); } catch (e) { console.warn('employee pin fetch:', e.message); }
+
+    return successResponse(res, 'Data profil berhasil diambil', { ...row, ...docs, pin, has_pin: Boolean(pin) });
   } catch (error) { next(error); }
 };
 
@@ -88,6 +93,13 @@ const updateProfile = async (req, res, next) => {
   try {
     const employeeId = req.user.employee_id;
     const body = req.body || {};
+
+    // PIN divalidasi dulu supaya profil tidak tersimpan separuh
+    let pinInput = null;
+    if (Object.prototype.hasOwnProperty.call(body, 'pin')) {
+      pinInput = parsePinInput(body.pin);
+      if (pinInput.status) return errorResponse(res, pinInput.message, pinInput.status);
+    }
 
     const sets = [];
     const vals = [];
@@ -105,16 +117,22 @@ const updateProfile = async (req, res, next) => {
       vals.push(value);
     }
 
-    if (sets.length === 0)
+    if (sets.length === 0 && !pinInput)
       return errorResponse(res, 'Tidak ada data yang diubah.', 400);
 
-    sets.push('updated_at = NOW()');
-    vals.push(employeeId);
+    if (pinInput) {
+      const pinErr = await saveEmployeePin(employeeId, pinInput.pin);
+      if (pinErr) return errorResponse(res, pinErr.message, pinErr.status);
+    }
 
-    await pool.query(
-      `UPDATE mst_employee SET ${sets.join(', ')} WHERE employee_id = ?`,
-      vals
-    );
+    if (sets.length) {
+      sets.push('updated_at = NOW()');
+      vals.push(employeeId);
+      await pool.query(
+        `UPDATE mst_employee SET ${sets.join(', ')} WHERE employee_id = ?`,
+        vals
+      );
+    }
 
     return successResponse(res, 'Profil berhasil diperbarui.');
   } catch (error) { next(error); }
