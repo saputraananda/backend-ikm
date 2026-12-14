@@ -16,6 +16,11 @@ const getWorkDate = () => {
   return wib.toISOString().slice(0, 10);
 };
 
+// Pengecualian sementara: pada tanggal kerja ini manajemen boleh absen pulang tanpa absen masuk
+// (database sempat macet pagi hari sehingga absen masuk gagal). Hapus setelah tanggal lewat.
+const OUT_WITHOUT_IN_DATES = ['2026-12-14'];
+const allowOutWithoutIn = (workDate) => OUT_WITHOUT_IN_DATES.includes(workDate);
+
 const buildPhotoUrl = (req, photoPath, photoName) => {
   if (!photoPath || !photoName) return null;
   const normalizedPath = photoPath.startsWith('/') ? photoPath : `/${photoPath}`;
@@ -112,10 +117,22 @@ const punch = async (req, res, next) => {
       return successResponse(res, 'Absen masuk berhasil dicatat.');
 
     } else {
-      if (rows.length === 0 || !rows[0].check_in_time)
+      const noIn = rows.length === 0 || !rows[0].check_in_time;
+      if (noIn && !allowOutWithoutIn(workDate))
         return errorResponse(res, 'Anda belum absen masuk hari ini.', 400);
-      if (rows[0].check_out_time)
+      if (rows.length > 0 && rows[0].check_out_time)
         return errorResponse(res, 'Anda sudah absen keluar hari ini.', 400);
+
+      if (rows.length === 0) {
+        // Hanya terjadi pada tanggal pengecualian: catat absen pulang saja (jam masuk kosong)
+        await pool.query(
+          `INSERT INTO tr_attendance_management_ikm
+           (user_id, employee_id, work_date, check_out_time, check_out_photo_path, check_out_photo_name)
+           VALUES (?, ?, ?, NOW(), ?, ?)`,
+          [userId, employeeId, workDate, photo_path || null, photo_name || null]
+        );
+        return successResponse(res, 'Absen keluar berhasil dicatat (tanpa absen masuk).');
+      }
 
       await pool.query(
         `UPDATE tr_attendance_management_ikm
